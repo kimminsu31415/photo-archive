@@ -9,7 +9,7 @@ const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
 const UNDATED = 'undated'; // 찍은 날짜를 알 수 없는 사진
 const FUTURE = 'future'; // 미래의 나: 날짜와 상관없이 다이어리 맨 뒤 빈 페이지에 두는 사진
 const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
-const APP_VERSION = '11.23-2'; // 설정 화면에 표시: 기기마다 같은 버전인지 확인용
+const APP_VERSION = '12.14-1'; // 설정 화면에 표시: 기기마다 같은 버전인지 확인용
 const FIELDS = 'id,name,parents,description,appProperties,createdTime,imageMediaMetadata(width,height)';
 const A4W = 210, A4H = 297, DPMM = 300 / 25.4;
 const WK = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
@@ -637,6 +637,7 @@ async function loadPlanner() {
 
 /* 그날 사진은 찍은 시각 순서. 대표 사진은 고른 사진, 고르지 않았으면 가장 먼저 찍은 사진 */
 function byDate() {
+  applyPend(photos);
   const g = {}; photos.forEach((p) => { (g[p.date] = g[p.date] || []).push(p); });
   Object.values(g).forEach((a) => a.sort((x, y) => (x.takenAt || '').localeCompare(y.takenAt || '')));
   return g;
@@ -779,11 +780,46 @@ function buildWeekPage(g, mon, sun, day) {
   if (!isWide()) s.append(el('p', 'note', '날짜를 누르거나 왼쪽으로 밀면 그날 사진이 모눈 쪽에 펼쳐져요.'));
   return s;
 }
-const pendingCap = {}, pendingGeom = {};
+/* 모눈 쪽에서 바꾼 위치·크기·설명은 드라이브에 저장이 확인될 때까지 기기에 보관한다.
+   (저장 중에 동기화가 끝나거나, 연결이 끊겨 저장이 실패해도 원래 자리로 돌아가지 않게) */
+const pend = store.get('pa-pend', {}); // { id: { g: {gx,gy,gw}, c: '설명' } }
+const savePend = () => store.set('pa-pend', pend);
+const near = (a, b) => a != null && b != null && Math.abs(+a - +b) < 0.0002;
+function applyPend(list) {
+  list.forEach((p) => { const e = pend[p.id]; if (!e) return; if (e.g) Object.assign(p, e.g); if (e.c != null) p.caption = e.c; });
+}
+// 드라이브 목록에 바뀐 값이 들어와 있으면 보관을 끝내고, 아니면 다시 저장한다
+function settlePend(fresh) {
+  let left = false;
+  Object.keys(pend).forEach((id) => {
+    const p = fresh.find((x) => x.id === id); const e = pend[id];
+    if (!p) { delete pend[id]; return; }
+    if (e.g && near(p.gx, e.g.gx) && near(p.gy, e.g.gy) && near(p.gw, e.g.gw)) delete e.g;
+    if (e.c != null && (p.caption || '') === e.c) delete e.c;
+    if (!e.g && e.c == null) delete pend[id]; else left = true;
+  });
+  savePend(); applyPend(fresh);
+  if (left) flushPend();
+}
+let flushing = false;
+async function flushPend() {
+  if (flushing || !Auth.valid()) return; flushing = true;
+  try {
+    for (const id of Object.keys(pend)) {
+      const e = pend[id]; const p = photos.find((x) => x.id === id); if (!p) continue;
+      const props = e.g ? { gx: (+e.g.gx).toFixed(4), gy: (+e.g.gy).toFixed(4), gw: (+e.g.gw).toFixed(4) } : {};
+      try { await patchPhoto(p, props, e.c != null ? e.c : null); } catch (er) { if (er instanceof AuthError) { showConnect(); break; } }
+    }
+  } finally { flushing = false; }
+}
+let flushT = null;
+const flushSoon = (ms) => { clearTimeout(flushT); flushT = setTimeout(flushPend, ms); };
+function pendGeom(p, g) { (pend[p.id] = pend[p.id] || {}).g = g; Object.assign(p, g); savePend(); flushSoon(600); }
+function pendCap(p, c) { (pend[p.id] = pend[p.id] || {}).c = c; p.caption = c; savePend(); flushSoon(900); }
 function buildDayPage(g, day) {
   const dd = parseD(day); const list = g[day] || []; const { rep, auto } = repOf(day, list);
   const s = el('section', 'pp gp'); s.setAttribute('aria-label', `${dd.getMonth() + 1}월 ${dd.getDate()}일 사진`);
-  const head = el('div', 'dphead'); head.append(el('span', 'dpdate', `${dd.getMonth() + 1}.${pad2(dd.getDate())}`), el('span', 'dpwk', `${WKM[monIdx(dd)]} · ${dd.getFullYear()}`), el('span', 'dpcnt', `${list.length}장${list.length ? ' · 사진은 끌어서 옮기고, 모서리를 끌어 크기를 바꿔요' : ''}`));
+  const head = el('div', 'dphead'); head.append(el('span', 'dpdate', `${dd.getMonth() + 1}.${pad2(dd.getDate())}`), el('span', 'dpwk', `${WKM[monIdx(dd)]} · ${dd.getFullYear()}`), el('span', 'dpcnt', `${list.length}장${list.length ? ' · ' + CARD_HINT() : ''}`));
   s.append(head);
   if (planner.notes[day]) s.append(el('p', 'dpnote onpaper', '달력 메모 · ' + planner.notes[day].replace(/\n/g, ' / ')));
   if (dupAsk && dupAsk.date === day) renderDupAsk(s);
@@ -820,51 +856,57 @@ function placeCards(info) {
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   list.forEach((p, i) => {
     const ar = p.w && p.h ? clamp(p.w / p.h, 0.6, 1.8) : 4 / 3;
-    const def = defPos(i);
+    const def = defPos(i); const hm5 = (p.takenAt || '').slice(11, 16);
     const card = el('figure', 'card'); card.style.zIndex = String(i + 1);
-    const ph = el('div', 'card-ph'); ph.style.aspectRatio = String(ar); ph.setAttribute('role', 'img'); ph.setAttribute('aria-label', `${(p.takenAt || '').slice(11, 16)} 사진, 끌어서 옮기기`);
-    ph.append(cardImg(p)); if (p === rep) ph.append(el('span', 'tag big', '대표 사진'));
+    const flip = el('div', 'flip'); const front = el('div', 'face front'); const back = el('div', 'face back');
+    const ph = el('div', 'card-ph'); ph.style.aspectRatio = String(ar); ph.tabIndex = 0;
+    ph.setAttribute('role', 'button'); ph.setAttribute('aria-label', `${hm5} 사진. 누르면 뒤집어 설명 쓰기, 끌면 옮기기, 오른쪽 클릭하면 메뉴`);
+    ph.append(cardImg(p)); if (p === rep) ph.append(el('span', 'tag big', '대표'));
+    // 오른쪽 위: 인쇄 목록에 담기 (체크)
+    const inTray = !!tray[p.id];
+    const pk = el('button', 'card-pk' + (inTray ? ' on' : '')); pk.type = 'button'; pk.setAttribute('aria-pressed', String(inTray));
+    pk.setAttribute('aria-label', inTray ? `인쇄 목록에 담김 (${tray[p.id]}장), 눌러서 빼기` : '인쇄 목록에 담기');
+    pk.innerHTML = inTray
+      ? '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7.2l2.6 2.6L11 4.4"/></svg>'
+      : '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M4 5V1.8h6V5M4 10.2H2.2V5h9.6v5.2H10"/><path d="M4 8h6v4.2H4z"/></svg>';
+    pk.addEventListener('pointerdown', (e) => e.stopPropagation());
+    pk.onclick = (e) => { e.stopPropagation(); if (tray[p.id]) delete tray[p.id]; else tray[p.id] = 1; saveTray(); render(); };
     const rs = el('button', 'card-rs'); rs.type = 'button'; rs.setAttribute('aria-label', '사진 크기 조절 (끌기)');
     rs.innerHTML = '<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1"><path d="M9 3L3 9M9 6L6 9"/></svg>';
-    ph.append(rs);
-    const cap = el('figcaption', 'card-cap');
-    const ta = el('textarea', 'card-txt'); ta.rows = 2; ta.placeholder = '사진 설명을 적어보세요'; ta.value = p.caption || ''; ta.setAttribute('aria-label', `${(p.takenAt || '').slice(11, 16)} 사진 설명`);
-    ta.addEventListener('input', () => {
-      p.caption = ta.value; pendingCap[p.id] = ta.value; clearTimeout(ta._t);
-      ta._t = setTimeout(() => { patchPhoto(p, {}, p.caption).then(() => { if (pendingCap[p.id] === p.caption) delete pendingCap[p.id]; savePhotos(); }).catch((e) => { if (e instanceof AuthError) showConnect(); }); }, 900);
-    });
-    const row = el('div', 'card-row');
-    row.append(el('span', 'card-time', free ? (isDay((p.takenAt || '').slice(0, 10)) ? '찍은 날 ' + p.takenAt.slice(0, 10).replace(/-/g, '.') : '') : (p.takenAt || '').slice(11, 16) + (p === rep && auto && n > 1 ? ' · 가장 먼저 찍음' : '')));
-    const rb = free ? null : mkb(p === rep ? '대표 사진' : '대표로', 'small card-b' + (p === rep ? ' on' : ''), () => { planner.rep[day] = p.id; savePlannerSoon(); render(); }); if (rb) rb.setAttribute('aria-pressed', String(p === rep));
-    const cnt = tray[p.id] || 0;
-    const pb = mkb(cnt ? `인쇄 ${cnt}` : '＋ 인쇄', 'small card-b' + (cnt ? ' on' : ''), () => { if (tray[p.id]) delete tray[p.id]; else tray[p.id] = 1; saveTray(); render(); });
-    const ib = mkb('정보', 'small card-b', () => openPhoto(p.id), '사진 정보 · 날짜 바꾸기 · 삭제');
-    row.append(...[rb, pb, ib].filter(Boolean)); cap.append(ta, row); card.append(ph, cap); area.append(card);
+    ph.append(pk, rs); front.append(ph);
+    const say = el('figcaption', 'card-say', p.caption || ''); if (!p.caption) say.hidden = true; front.append(say);
+    // 뒷면: 사진 설명
+    const meta = free ? (isDay((p.takenAt || '').slice(0, 10)) ? '찍은 날 ' + p.takenAt.slice(0, 10).replace(/-/g, '.') : '') : hm5 + (p === rep && auto && n > 1 ? ' · 가장 먼저 찍음' : '');
+    const ta = el('textarea', 'card-txt'); ta.placeholder = '사진 설명을 적어보세요'; ta.value = p.caption || ''; ta.setAttribute('aria-label', `${hm5} 사진 설명`);
+    ta.addEventListener('input', () => { pendCap(p, ta.value); say.textContent = ta.value; say.hidden = !ta.value; });
+    const bk = el('div', 'card-bk'); bk.append(el('span', 'card-time', meta), mkb('사진 보기', 'small card-b', () => turn(false)));
+    back.append(ta, bk); flip.append(front, back); card.append(flip); area.append(card);
+    const turn = (on) => { card.classList.toggle('flipped', on); front.inert = on; back.inert = !on; if (on) { card.style.zIndex = String(++zTop); setTimeout(() => ta.focus({ preventScroll: true }), 250); } else ph.focus({ preventScroll: true }); };
+    back.inert = true;
+    ph.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); turn(true); } if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); const r = ph.getBoundingClientRect(); cardMenu(p, r.left + 20, r.top + 20, { free, day, rep }); } });
+    ph.addEventListener('contextmenu', (e) => { e.preventDefault(); cardMenu(p, e.clientX, e.clientY, { free, day, rep }); });
 
-    let w = clamp((p.gw != null ? p.gw : def.x != null ? baseF : baseF) * AW, 100, AW);
+    let w = clamp((p.gw != null ? p.gw : baseF) * AW, 100, AW);
     let x = clamp((p.gx != null ? p.gx : def.x) * AW, 0, Math.max(0, AW - w));
     let y = (p.gy != null ? p.gy : def.y) * AH;
     const apply = () => { card.style.width = w + 'px'; card.style.left = x + 'px'; card.style.top = y + 'px'; };
     apply();
     const capH = () => card.offsetHeight - ph.offsetHeight;
     y = clamp(y, 0, Math.max(0, AH - card.offsetHeight)); apply();
-    const saveGeom = () => {
-      p.gx = x / AW; p.gy = y / AH; p.gw = w / AW; pendingGeom[p.id] = { gx: p.gx, gy: p.gy, gw: p.gw };
-      clearTimeout(card._t);
-      card._t = setTimeout(() => {
-        patchPhoto(p, { gx: p.gx.toFixed(4), gy: p.gy.toFixed(4), gw: p.gw.toFixed(4) }).then(() => { delete pendingGeom[p.id]; savePhotos(); }).catch((e) => { if (e instanceof AuthError) showConnect(); });
-      }, 600);
-    };
-    const drag = (e, onMove) => {
+    const saveGeom = () => pendGeom(p, { gx: x / AW, gy: y / AH, gw: w / AW });
+    const drag = (e, onMove, onTap) => {
+      if (e.button) return; // 오른쪽 클릭은 메뉴
       e.preventDefault(); e.stopPropagation(); card.style.zIndex = String(++zTop);
-      const sx = e.clientX, sy = e.clientY, x0 = x, y0 = y, w0 = w; const t = e.currentTarget; try { t.setPointerCapture(e.pointerId); } catch (_) {}
-      const mv = (ev) => { onMove(ev.clientX - sx, ev.clientY - sy, x0, y0, w0); apply(); };
-      const up = () => { t.removeEventListener('pointermove', mv); t.removeEventListener('pointerup', up); t.removeEventListener('pointercancel', up); saveGeom(); };
+      const sx = e.clientX, sy = e.clientY, x0 = x, y0 = y, w0 = w; let moved = false, held = false; const t = e.currentTarget; try { t.setPointerCapture(e.pointerId); } catch (_) {}
+      // 휴대폰: 움직이지 않고 길게 누르면 메뉴
+      const lp = onTap && e.pointerType !== 'mouse' ? setTimeout(() => { if (!moved) { held = true; cardMenu(p, sx, sy, { free, day, rep }); } }, 550) : null;
+      const mv = (ev) => { if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return; if (held) return; moved = true; clearTimeout(lp); onMove(ev.clientX - sx, ev.clientY - sy, x0, y0, w0); apply(); };
+      const up = (ev) => { clearTimeout(lp); t.removeEventListener('pointermove', mv); t.removeEventListener('pointerup', up); t.removeEventListener('pointercancel', up); if (moved) saveGeom(); else if (onTap && !held && ev.type === 'pointerup') onTap(); };
       t.addEventListener('pointermove', mv); t.addEventListener('pointerup', up); t.addEventListener('pointercancel', up);
     };
     ph.addEventListener('pointerdown', (e) => {
-      if (e.target === rs || rs.contains(e.target)) return;
-      drag(e, (dx, dy, x0, y0) => { x = clamp(x0 + dx, 0, Math.max(0, AW - w)); y = clamp(y0 + dy, 0, Math.max(0, AH - card.offsetHeight)); });
+      if (rs.contains(e.target) || pk.contains(e.target)) return;
+      drag(e, (dx, dy, x0, y0) => { x = clamp(x0 + dx, 0, Math.max(0, AW - w)); y = clamp(y0 + dy, 0, Math.max(0, AH - card.offsetHeight)); }, () => turn(true));
     });
     rs.addEventListener('pointerdown', (e) => drag(e, (dx, dy, x0, y0, w0) => {
       const dw = Math.abs(dx) > Math.abs(dy * ar) ? dx : dy * ar;          // 비율은 그대로, 더 많이 움직인 쪽 기준
@@ -873,6 +915,28 @@ function placeCards(info) {
     }));
   });
 }
+const CARD_HINT = () => `끌어서 옮기기 · 누르면 뒤집어 설명 쓰기 · ${canDrag ? '오른쪽 클릭' : '길게 누르기'}는 메뉴`;
+/* 사진 카드 오른쪽 클릭(휴대폰은 길게 누르기) 메뉴 */
+function cardMenu(p, cx, cy, o) {
+  closeCardMenu();
+  const m = el('div', 'cmenu'); m.setAttribute('role', 'menu'); m.id = 'cardMenu';
+  const item = (label, fn, on) => { const b = el('button', 'cmenu-i', label); b.type = 'button'; b.setAttribute('role', 'menuitem'); if (on) b.setAttribute('aria-checked', 'true'); b.onclick = () => { closeCardMenu(); fn(); }; m.append(b); return b; };
+  if (!o.free) item(p === o.rep ? '✓ 대표 사진' : '대표로 정하기', () => { planner.rep[o.day] = p.id; savePlannerSoon(); render(); }, p === o.rep);
+  item(tray[p.id] ? '인쇄 목록에서 빼기' : '인쇄 목록에 담기', () => { if (tray[p.id]) delete tray[p.id]; else tray[p.id] = 1; saveTray(); render(); });
+  item('정보 · 날짜 바꾸기 · 삭제', () => openPhoto(p.id));
+  document.body.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(cx, innerWidth - r.width - 8)) + 'px'; m.style.top = Math.max(8, Math.min(cy, innerHeight - r.height - 8)) + 'px';
+  m.querySelector('button').focus();
+  m.addEventListener('keydown', (e) => {
+    const bs = [...m.querySelectorAll('button')]; const k = bs.indexOf(document.activeElement);
+    if (e.key === 'Escape') { closeCardMenu(); } else if (e.key === 'ArrowDown') { e.preventDefault(); bs[(k + 1) % bs.length].focus(); } else if (e.key === 'ArrowUp') { e.preventDefault(); bs[(k - 1 + bs.length) % bs.length].focus(); }
+  });
+  setTimeout(() => document.addEventListener('pointerdown', outsideMenu, true), 0);
+}
+function outsideMenu(e) { const m = $('cardMenu'); if (m && !m.contains(e.target)) closeCardMenu(); }
+function closeCardMenu() { const m = $('cardMenu'); if (m) m.remove(); document.removeEventListener('pointerdown', outsideMenu, true); }
+window.addEventListener('scroll', closeCardMenu, { passive: true });
 function renderWeek(g) {
   const day = selected; const dd = parseD(day); const mon = mondayOf(dd); const sun = addDays(mon, 6); const wide = isWide();
   const tool = $('ptool'); tool.innerHTML = '';
@@ -934,7 +998,7 @@ function renderFuture(g) {
   for (let i = 0; i < nPages; i++) {
     const chunk = list.slice(i * FUT_PER, (i + 1) * FUT_PER);
     const s = el('section', 'pp fp'); s.setAttribute('aria-label', `미래의 나 ${i + 1}쪽`);
-    if (i === 0) { const h = el('div', 'dphead'); h.append(el('span', 'dpdate', '미래의 나'), el('span', 'dpcnt', list.length ? '사진은 끌어서 옮기고, 모서리를 끌어 크기를 바꿔요' : '')); s.append(h); }
+    if (i === 0) { const h = el('div', 'dphead'); h.append(el('span', 'dpdate', '미래의 나'), el('span', 'dpcnt', list.length ? CARD_HINT() : '')); s.append(h); }
     const area = el('div', 'cards'); s.append(area);
     if (i === 0 && !list.length) area.append(el('p', 'empty onpaper', '다이어리 맨 뒤의 빈 페이지예요. 날짜와 상관없이 남겨두고 싶은 사진을 넣어 두세요.'));
     const foot = el('div', 'dpfoot');
@@ -1550,7 +1614,7 @@ async function sync(force) {
   try {
     const fresh = await listAll();
     // 아직 드라이브에 저장 중인 설명·모눈 위치는 덮어쓰지 않는다
-    fresh.forEach((p) => { if (pendingCap[p.id] != null) p.caption = pendingCap[p.id]; if (pendingGeom[p.id]) Object.assign(p, pendingGeom[p.id]); });
+    settlePend(fresh);
     let plChanged = false; try { plChanged = await loadPlanner(); } catch (e) { if (e instanceof AuthError) throw e; }
     const changed = sig(fresh) !== sig(photos) || !loaded;
     const added = fresh.filter((p) => !photos.some((x) => x.id === p.id)).length;
