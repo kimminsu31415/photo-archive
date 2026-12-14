@@ -9,7 +9,7 @@ const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
 const UNDATED = 'undated'; // 찍은 날짜를 알 수 없는 사진
 const FUTURE = 'future'; // 미래의 나: 날짜와 상관없이 다이어리 맨 뒤 빈 페이지에 두는 사진
 const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
-const APP_VERSION = '12.14-1'; // 설정 화면에 표시: 기기마다 같은 버전인지 확인용
+const APP_VERSION = '12.14-2'; // 설정 화면에 표시: 기기마다 같은 버전인지 확인용
 const FIELDS = 'id,name,parents,description,appProperties,createdTime,imageMediaMetadata(width,height)';
 const A4W = 210, A4H = 297, DPMM = 300 / 25.4;
 const WK = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
