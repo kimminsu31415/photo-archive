@@ -9,7 +9,7 @@ const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
 const UNDATED = 'undated'; // 찍은 날짜를 알 수 없는 사진
 const FUTURE = 'future'; // 미래의 나: 날짜와 상관없이 다이어리 맨 뒤 빈 페이지에 두는 사진
 const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
-const APP_VERSION = '12.18-1'; // 설정 화면에 표시: 기기마다 같은 버전인지 확인용
+const APP_VERSION = '12.18-2'; // 설정 화면에 표시: 기기마다 같은 버전인지 확인용
 const FIELDS = 'id,name,parents,description,appProperties,createdTime,imageMediaMetadata(width,height)';
 const A4W = 210, A4H = 297, DPMM = 300 / 25.4;
 const WK = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
@@ -684,11 +684,24 @@ function renderPlanner() {
   $('panel').hidden = mode !== 'undated'; $('book').hidden = mode === 'undated';
   if (mode === 'month') renderMonth(g); else if (mode === 'week') renderWeek(g); else if (mode === 'future') renderFuture(g); else renderUndated(g);
 }
+// 위쪽 오른편: 모음 고르기 + 언제의 사진? (모음에 담긴 사진은 언제의 사진? 장수에서 뺀다)
 function undatedButton(g) {
-  const und = g[UNDATED] || []; const sus = suspects();
-  if (!und.length && !sus.length) return null;
-  const u = mkb(`언제의 사진? ${und.length}장` + (sus.length ? ` · 확인할 사진 ${sus.length}장` : ''), 'small dashed', () => { mode = 'undated'; selectMode = false; render(); });
-  dropTarget(u, UNDATED); return u;
+  const und = (g[UNDATED] || []); const loose = und.filter((x) => !x.cat); const sus = suspects(); const cats = catList();
+  if (!und.length && !sus.length && !cats.length) return null;
+  const box = el('div', 'ptool-x');
+  if (cats.length) {
+    const sel = el('select', 'catsel'); sel.setAttribute('aria-label', '모음 보기');
+    sel.append(new Option('모음 보기', ''), ...cats.map((c) => new Option(`${c} ${und.filter((x) => x.cat === c).length}`, c)));
+    if (mode === 'undated' && catSel && catSel !== '*') sel.value = catSel;
+    sel.onchange = () => { if (!sel.value) return; mode = 'undated'; catSel = sel.value; catEdit = null; selectMode = false; render(); window.scrollTo({ top: 0 }); };
+    box.append(sel);
+  }
+  if (loose.length || sus.length || mode === 'undated') {
+    const u = mkb(`언제의 사진? ${loose.length}장` + (sus.length ? ` · 확인할 사진 ${sus.length}장` : ''), 'small dashed', () => { mode = 'undated'; catSel = ''; catEdit = null; selectMode = false; render(); });
+    if (mode === 'undated' && catSel === '') u.setAttribute('aria-current', 'page');
+    dropTarget(u, UNDATED); box.append(u);
+  }
+  return box;
 }
 
 /* ---- 연간 달력: 펼침면 한 장 = 한 달 (왼쪽: 메모 칸 + 월화수, 오른쪽: 목금토일) ---- */
@@ -1029,10 +1042,11 @@ function renderFuture(g) {
 function renderUndated() {
   const tool = $('ptool'); tool.innerHTML = '';
   tool.append(mkb('‹ 달력으로', 'small primary', () => { mode = 'month'; render(); }));
+  const u = undatedButton(byDate()); if (u) { u.classList.add('spacer'); tool.append(u); }
   renderUndatedPanel();
 }
 /* ---- 모음(카테고리): 날짜를 모르는 사진을 [친구들]처럼 묶어 둔다. 사진마다 드라이브 정보(cat)에, 모음 목록은 planner.json에 ---- */
-let catSel = '*'; // '*' 전체 · '' 모음 없음 · 모음 이름
+let catSel = ''; // '*' 전체 · '' 모음 없음 · 모음 이름
 const catList = () => { const s = new Set(planner.cats || []); photos.forEach((p) => { if (p.cat && p.date === UNDATED) s.add(p.cat); }); return [...s]; };
 async function setCat(ids, cat) {
   const list = ids.map((id) => photos.find((x) => x.id === id)).filter(Boolean); if (!list.length) return;
@@ -1070,7 +1084,7 @@ function renderUndatedPanel() {
   const p = $('panel'); p.innerHTML = ''; const all = byDate()[UNDATED] || [];
   const cats = catList(); if (catSel !== '*' && catSel !== '' && !cats.includes(catSel)) catSel = '*';
   const list = all.filter((x) => catSel === '*' || (x.cat || '') === catSel);
-  const h = el('div', 'ph'); h.append(el('span', 'date', '언제의 사진?'), el('span', 'cnt num', `${all.length}장`)); p.append(h);
+  const h = el('div', 'ph'); h.append(el('span', 'date', catSel && catSel !== '*' ? catSel : '언제의 사진?'), el('span', 'cnt num', `${list.length}장`)); p.append(h);
   p.append(el('p', 'note', '찍은 날짜를 알 수 없는 사진이에요. 골라서 날짜를 정하면 달력으로 옮겨지고, [친구들]처럼 모음에 담아 둘 수도 있어요.'));
   // 모음 칩
   const bar = el('div', 'cats'); bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', '모음');
@@ -1079,9 +1093,11 @@ function renderUndatedPanel() {
     if (key && key !== '*') dropTargetFn(b, (ids) => setCat(ids, key)); else if (key === '') dropTargetFn(b, (ids) => setCat(ids, ''));
     return b;
   };
-  bar.append(chip('전체', '*', all.length));
-  if (cats.length) bar.append(chip('모음 없음', '', all.filter((x) => !x.cat).length));
+  bar.append(chip('언제의 사진?', '', all.filter((x) => !x.cat).length));
+  cats.length && bar.append(chip('전체', '*', all.length));
   cats.forEach((c) => bar.append(chip(c, c, all.filter((x) => x.cat === c).length)));
+  // '전체'는 맨 뒤로
+  const allChip = [...bar.children].find((b) => b.textContent.startsWith('전체 ')); if (allChip) bar.append(allChip);
   bar.append(mkb('＋ 새 모음', 'small dashed', () => { catEdit = 'new'; render(); }));
   p.append(bar);
   if (catEdit === 'new') p.append(catForm('새 모음 이름', '', (v) => { const n = addCat(v); if (n) catSel = n; render(); }));
@@ -1122,7 +1138,7 @@ function renderUndatedPanel() {
       el('span', 'note', `${chosen.size}장 선택`), cs, di, go, mkb('취소', 'small', () => { selectMode = false; chosen.clear(); render(); }));
   }
   p.append(acts);
-  if (!list.length) p.append(el('div', 'empty', catSel === '' ? '모음에 담지 않은 사진이 없어요.' : '이 모음에 담긴 사진이 없어요. ‘골라서 정리하기’에서 사진을 골라 담거나, 사진을 이 모음 버튼 위로 끌어다 놓아요.'));
+  if (!list.length) p.append(el('div', 'empty', catSel === '' ? '날짜를 모르는 사진은 모두 모음에 담겨 있어요.' : '이 모음에 담긴 사진이 없어요. ‘골라서 정리하기’에서 사진을 골라 담거나, 사진을 이 모음 버튼 위로 끌어다 놓아요.'));
   const tiles = el('div', 'tiles');
   list.forEach((x) => {
     const f = el('figure', 'tile'); const o = el('button', 'open'); o.type = 'button'; o.setAttribute('aria-label', (x.caption || '사진') + (x.cat ? ` · ${x.cat}` : '') + ' 정보'); o.appendChild(thumbImg(x));

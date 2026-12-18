@@ -292,3 +292,5 @@ img{max-width:100%}
 .catform{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .catin{min-height:34px;padding:0 10px;border:1px solid var(--rule-strong);background:var(--card);color:var(--ink);font:inherit;font-size:.9rem;width:180px}
 .catsel{min-height:32px;padding:0 8px;border:1px solid var(--rule-strong);background:var(--card);color:var(--ink);font:inherit;font-size:.85rem}
+.ptool-x{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.ptool-x [aria-current="page"]{border-style:solid;background:var(--tint)}
