@@ -285,3 +285,10 @@ img{max-width:100%}
 .fpno{margin-left:auto;font-size:11px;color:var(--light);letter-spacing:.1em}
 .pp.fp .dpdate{white-space:nowrap}
 .pp.fp .dphead{flex-wrap:wrap}
+/* 언제의 사진? 모음 */
+.cats{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.btn.chip[aria-pressed="true"]{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.btn.chip.drop{outline:2px dashed var(--ink);outline-offset:2px}
+.catform{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.catin{min-height:34px;padding:0 10px;border:1px solid var(--rule-strong);background:var(--card);color:var(--ink);font:inherit;font-size:.9rem;width:180px}
+.catsel{min-height:32px;padding:0 8px;border:1px solid var(--rule-strong);background:var(--card);color:var(--ink);font:inherit;font-size:.85rem}

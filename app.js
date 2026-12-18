@@ -9,7 +9,7 @@ const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
 const UNDATED = 'undated'; // 찍은 날짜를 알 수 없는 사진
 const FUTURE = 'future'; // 미래의 나: 날짜와 상관없이 다이어리 맨 뒤 빈 페이지에 두는 사진
 const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
-const APP_VERSION = '12.14-2'; // 설정 화면에 표시: 기기마다 같은 버전인지 확인용
+const APP_VERSION = '12.18-1'; // 설정 화면에 표시: 기기마다 같은 버전인지 확인용
 const FIELDS = 'id,name,parents,description,appProperties,createdTime,imageMediaMetadata(width,height)';
 const A4W = 210, A4H = 297, DPMM = 300 / 25.4;
 const WK = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
@@ -188,6 +188,7 @@ function fromFile(f) {
     caption: f.description || '', zoom: +a.zoom || 1, cx: a.cx != null ? +a.cx : 0.5, cy: a.cy != null ? +a.cy : 0.5, rot: +a.rot || 0,
     w: +a.w || im.width || 0, h: +a.h || im.height || 0, sha: a.sha || '', dh: a.dh || '',
     src: a.src || '', created: ymd(created),
+    cat: a.cat || '', // 모음(카테고리) 이름
     gx: a.gx != null ? +a.gx : null, gy: a.gy != null ? +a.gy : null, gw: a.gw != null ? +a.gw : null, // 주간 플래너 모눈 쪽 자리
     ot: a.ot || ((a.src === 'exif' || a.src === 'name' || a.src === 'file') ? (a.takenAt || '') : '') // 사진에 원래 적힌 찍은 시각 (중복 판별용)
   };
@@ -598,7 +599,7 @@ const mkb = (txt, cls, fn, aria) => { const b = el('button', 'btn ' + (cls || ''
 const editingNow = () => { const a = document.activeElement; return !!(a && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.closest && a.closest('#calView')); };
 
 /* ---- 날짜 메모와 대표 사진: 드라이브 Photo Archive/planner.json ---- */
-let planner = Object.assign({ v: 1, rep: {}, notes: {} }, store.get('pa-planner', {}));
+let planner = Object.assign({ v: 1, rep: {}, notes: {}, cats: [] }, store.get('pa-planner', {}));
 let plannerId = store.get('pa-planner-id', null), plannerT = null, plannerDirty = false, plannerSaving = false;
 function savePlannerSoon() {
   store.set('pa-planner', planner); plannerDirty = true;
@@ -630,7 +631,7 @@ async function loadPlanner() {
   plannerId = f.id; store.set('pa-planner-id', plannerId);
   const d = await (await api(`${API}/files/${f.id}?alt=media`)).json();
   if (plannerDirty) return false;
-  const next = Object.assign({ v: 1, rep: {}, notes: {} }, d);
+  const next = Object.assign({ v: 1, rep: {}, notes: {}, cats: [] }, d);
   const changed = JSON.stringify(next) !== JSON.stringify(planner);
   planner = next; store.set('pa-planner', planner); return changed;
 }
@@ -643,6 +644,12 @@ function byDate() {
   return g;
 }
 function repOf(key, list) { const id = planner.rep[key]; const c = id && list.find((p) => p.id === id); return { rep: c || list[0] || null, auto: !c }; }
+function dropTargetFn(elm, fn) {
+  if (!canDrag) return;
+  elm.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/x-pa-ids')) { e.preventDefault(); e.stopPropagation(); elm.classList.add('drop'); } });
+  elm.addEventListener('dragleave', () => elm.classList.remove('drop'));
+  elm.addEventListener('drop', (e) => { const ids = e.dataTransfer.getData('text/x-pa-ids'); if (!ids) return; e.preventDefault(); e.stopPropagation(); elm.classList.remove('drop'); fn(ids.split(',')); });
+}
 function dropTarget(elm, key) {
   if (!canDrag) return;
   elm.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/x-pa-ids')) { e.preventDefault(); e.stopPropagation(); elm.classList.add('drop'); } });
@@ -1024,36 +1031,107 @@ function renderUndated() {
   tool.append(mkb('‹ 달력으로', 'small primary', () => { mode = 'month'; render(); }));
   renderUndatedPanel();
 }
+/* ---- 모음(카테고리): 날짜를 모르는 사진을 [친구들]처럼 묶어 둔다. 사진마다 드라이브 정보(cat)에, 모음 목록은 planner.json에 ---- */
+let catSel = '*'; // '*' 전체 · '' 모음 없음 · 모음 이름
+const catList = () => { const s = new Set(planner.cats || []); photos.forEach((p) => { if (p.cat && p.date === UNDATED) s.add(p.cat); }); return [...s]; };
+async function setCat(ids, cat) {
+  const list = ids.map((id) => photos.find((x) => x.id === id)).filter(Boolean); if (!list.length) return;
+  const before = list.map((x) => [x, x.cat]); list.forEach((x) => { x.cat = cat; }); render();
+  let ok = 0;
+  for (const x of list) { try { await patchPhoto(x, { cat: cat || null }); ok++; } catch (e) { if (e instanceof AuthError) { showConnect(); break; } } }
+  if (ok < list.length) { before.forEach(([x, c]) => { if (x.cat === cat) x.cat = c; }); note(`${list.length - ok}장은 저장하지 못했어요. 다시 해주세요.`); }
+  else note(cat ? `${ok}장을 [${cat}]에 담았어요.` : `${ok}장을 모음에서 뺐어요.`);
+  savePhotos(); render();
+}
+function addCat(name) {
+  name = (name || '').trim().replace(/\s+/g, ' ').slice(0, 20); if (!name) return null;
+  planner.cats = planner.cats || []; if (!planner.cats.includes(name)) { planner.cats.push(name); savePlannerSoon(); }
+  return name;
+}
+async function renameCat(from, to) {
+  to = (to || '').trim().replace(/\s+/g, ' ').slice(0, 20); if (!to || to === from) return;
+  planner.cats = (planner.cats || []).map((c) => (c === from ? to : c)); if (!planner.cats.includes(to)) planner.cats.push(to); savePlannerSoon();
+  catSel = to; await setCat(photos.filter((x) => x.cat === from).map((x) => x.id), to);
+}
+async function deleteCat(name) {
+  planner.cats = (planner.cats || []).filter((c) => c !== name); savePlannerSoon(); catSel = '*';
+  const ids = photos.filter((x) => x.cat === name).map((x) => x.id);
+  if (ids.length) await setCat(ids, ''); else render();
+}
+function catForm(label, value, onOk) { // 모음 이름 입력 줄
+  const f = el('form', 'catform'); const inp = el('input', 'catin'); inp.type = 'text'; inp.maxLength = 20; inp.value = value || ''; inp.placeholder = '예: 친구들'; inp.setAttribute('aria-label', label);
+  const ok = mkb('확인', 'small primary'); ok.type = 'submit';
+  f.append(inp, ok, mkb('취소', 'small', () => { catEdit = null; render(); }));
+  f.onsubmit = (e) => { e.preventDefault(); catEdit = null; onOk(inp.value); };
+  setTimeout(() => inp.focus(), 0); return f;
+}
+let catEdit = null; // 'new' | 'rename'
 function renderUndatedPanel() {
-  const p = $('panel'); p.innerHTML = ''; const list = byDate()[UNDATED] || [];
-  const h = el('div', 'ph'); h.append(el('span', 'date', '언제의 사진?'), el('span', 'cnt num', `${list.length}장`)); p.append(h);
-  p.append(el('p', 'note', '찍은 날짜를 알 수 없는 사진이에요. 골라서 날짜를 정하면 달력으로 옮겨져요.'));
-  if (!list.length) { p.append(el('div', 'empty', '날짜를 알 수 없는 사진이 없어요.')); renderSuspects(p); return; }
+  const p = $('panel'); p.innerHTML = ''; const all = byDate()[UNDATED] || [];
+  const cats = catList(); if (catSel !== '*' && catSel !== '' && !cats.includes(catSel)) catSel = '*';
+  const list = all.filter((x) => catSel === '*' || (x.cat || '') === catSel);
+  const h = el('div', 'ph'); h.append(el('span', 'date', '언제의 사진?'), el('span', 'cnt num', `${all.length}장`)); p.append(h);
+  p.append(el('p', 'note', '찍은 날짜를 알 수 없는 사진이에요. 골라서 날짜를 정하면 달력으로 옮겨지고, [친구들]처럼 모음에 담아 둘 수도 있어요.'));
+  // 모음 칩
+  const bar = el('div', 'cats'); bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', '모음');
+  const chip = (label, key, n) => {
+    const b = mkb(`${label} ${n}`, 'small chip', () => { catSel = key; catEdit = null; render(); }); b.setAttribute('aria-pressed', String(catSel === key));
+    if (key && key !== '*') dropTargetFn(b, (ids) => setCat(ids, key)); else if (key === '') dropTargetFn(b, (ids) => setCat(ids, ''));
+    return b;
+  };
+  bar.append(chip('전체', '*', all.length));
+  if (cats.length) bar.append(chip('모음 없음', '', all.filter((x) => !x.cat).length));
+  cats.forEach((c) => bar.append(chip(c, c, all.filter((x) => x.cat === c).length)));
+  bar.append(mkb('＋ 새 모음', 'small dashed', () => { catEdit = 'new'; render(); }));
+  p.append(bar);
+  if (catEdit === 'new') p.append(catForm('새 모음 이름', '', (v) => { const n = addCat(v); if (n) catSel = n; render(); }));
+  if (catSel && catSel !== '*') {
+    const tools = el('div', 'panelacts');
+    if (catEdit === 'rename') tools.append(catForm('모음 새 이름', catSel, (v) => renameCat(catSel, v)));
+    else {
+      const del = mkb('모음 삭제', 'small', () => {
+        if (del.dataset.armed) { deleteCat(catSel); return; }
+        del.dataset.armed = '1'; del.textContent = '한 번 더 누르면 삭제 (사진은 지워지지 않아요)';
+      });
+      tools.append(el('span', 'note', `[${catSel}] 모음`), mkb('이름 바꾸기', 'small', () => { catEdit = 'rename'; render(); }), del);
+    }
+    p.append(tools);
+  }
+  if (!all.length) { p.append(el('div', 'empty', '날짜를 알 수 없는 사진이 없어요.')); renderSuspects(p); return; }
   const acts = el('div', 'panelacts');
   if (!selectMode) {
-    const allIn = list.every((x) => tray[x.id]);
-    acts.append(
-      mkb(allIn ? '모두 인쇄 목록에서 빼기' : '모두 인쇄 목록에 담기', 'small', () => { list.forEach((x) => { if (allIn) delete tray[x.id]; else tray[x.id] = tray[x.id] || 1; }); saveTray(); render(); }),
-      mkb('골라서 날짜 정하기', 'small', () => { selectMode = true; chosen.clear(); render(); })
-    );
+    const allIn = list.length && list.every((x) => tray[x.id]);
+    if (list.length) acts.append(mkb(allIn ? '모두 인쇄 목록에서 빼기' : '모두 인쇄 목록에 담기', 'small', () => { list.forEach((x) => { if (allIn) delete tray[x.id]; else tray[x.id] = tray[x.id] || 1; }); saveTray(); render(); }));
+    acts.append(mkb('골라서 정리하기', 'small', () => { selectMode = true; chosen.clear(); render(); }));
   } else {
     const ids = list.map((x) => x.id); [...chosen].forEach((id) => { if (!ids.includes(id)) chosen.delete(id); });
     const di = el('input', 'datein'); di.type = 'date'; di.id = 'moveDate'; di.setAttribute('aria-label', '옮길 날짜');
     const go = mkb('이 날짜로 옮기기', 'small primary', () => { if (di.value) movePhotos([...chosen], di.value); }); go.disabled = true;
     di.addEventListener('input', () => { go.disabled = !chosen.size || !di.value; });
-    acts.append(mkb(chosen.size === list.length ? '선택 해제' : '전체 선택', 'small', () => { if (chosen.size === list.length) chosen.clear(); else ids.forEach((id) => chosen.add(id)); render(); }),
-      el('span', 'note', `${chosen.size}장 선택`), di, go, mkb('취소', 'small', () => { selectMode = false; chosen.clear(); render(); }));
+    const cs = el('select', 'catsel'); cs.setAttribute('aria-label', '담을 모음');
+    cs.append(new Option('모음에 담기…', ''), ...cats.map((c) => new Option(c, c)), new Option('＋ 새 모음 만들기', '\u0000new'));
+    if (cats.length) cs.append(new Option('모음에서 빼기', '\u0000none'));
+    cs.disabled = !chosen.size;
+    cs.onchange = () => {
+      const v = cs.value; const ids2 = [...chosen]; if (!v) return;
+      if (v === '\u0000none') { selectMode = false; chosen.clear(); setCat(ids2, ''); return; }
+      if (v === '\u0000new') { cs.value = ''; const f = catForm('새 모음 이름', '', (nm) => { const n = addCat(nm); if (!n) return; selectMode = false; chosen.clear(); setCat(ids2, n); }); acts.after(f); return; }
+      selectMode = false; chosen.clear(); setCat(ids2, v);
+    };
+    acts.append(mkb(chosen.size === list.length && list.length ? '선택 해제' : '전체 선택', 'small', () => { if (chosen.size === list.length) chosen.clear(); else ids.forEach((id) => chosen.add(id)); render(); }),
+      el('span', 'note', `${chosen.size}장 선택`), cs, di, go, mkb('취소', 'small', () => { selectMode = false; chosen.clear(); render(); }));
   }
   p.append(acts);
+  if (!list.length) p.append(el('div', 'empty', catSel === '' ? '모음에 담지 않은 사진이 없어요.' : '이 모음에 담긴 사진이 없어요. ‘골라서 정리하기’에서 사진을 골라 담거나, 사진을 이 모음 버튼 위로 끌어다 놓아요.'));
   const tiles = el('div', 'tiles');
   list.forEach((x) => {
-    const f = el('figure', 'tile'); const o = el('button', 'open'); o.type = 'button'; o.setAttribute('aria-label', (x.caption || '사진') + ' 정보'); o.appendChild(thumbImg(x));
+    const f = el('figure', 'tile'); const o = el('button', 'open'); o.type = 'button'; o.setAttribute('aria-label', (x.caption || '사진') + (x.cat ? ` · ${x.cat}` : '') + ' 정보'); o.appendChild(thumbImg(x));
     if (selectMode) { f.classList.toggle('chosen', chosen.has(x.id)); o.setAttribute('aria-pressed', String(chosen.has(x.id))); o.onclick = () => { if (chosen.has(x.id)) chosen.delete(x.id); else chosen.add(x.id); render(); }; }
     else o.onclick = () => openPhoto(x.id);
     if (canDrag && !selectMode) { o.draggable = true; o.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-pa-ids', x.id); e.dataTransfer.effectAllowed = 'move'; }); }
     const n = tray[x.id] || 0; const pk = el('button', 'pick', n ? `인쇄 ${n}` : '＋ 인쇄'); pk.type = 'button'; pk.setAttribute('aria-pressed', String(n > 0));
     pk.onclick = () => { if (tray[x.id]) delete tray[x.id]; else tray[x.id] = 1; saveTray(); render(); };
-    const cap = el('div', 'cap', x.caption || '');
+    const cap = el('div', 'cap', (catSel === '*' && x.cat ? `[${x.cat}] ` : '') + (x.caption || ''));
     if (selectMode) { const ck = el('span', 'ck', chosen.has(x.id) ? '✓' : ''); f.append(o, ck, cap); } else f.append(o, pk, cap);
     tiles.append(f);
   });
